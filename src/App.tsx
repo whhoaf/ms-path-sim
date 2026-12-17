@@ -351,7 +351,7 @@ export const App: React.FC = () => {
 
             <button
               className="cta-demo"
-              onClick={() => loadImageUrl('/demo-stage.jpg', { isDemo: true })}
+              onClick={() => loadImageUrl('./demo-stage.jpg', { isDemo: true })}
             >
               <Sparkles size={17} />
               <span>載入瑟雷波拉範例截圖體驗</span>
