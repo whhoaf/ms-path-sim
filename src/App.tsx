@@ -1,10 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bomb,
+  Bot,
   Compass,
   Crosshair,
+  ExternalLink,
+  Eye,
+  EyeOff,
   HelpCircle,
   ImagePlus,
+  Loader2,
   LocateFixed,
   RefreshCw,
   ScanSearch,
@@ -40,6 +45,14 @@ import {
   CharacterSlot,
   detectActiveCharacter,
 } from './engine/activeDetect';
+import {
+  analyzeStageWithGemini,
+  GeminiConfig,
+  GeminiModelId,
+  GeminiThinkingLevel,
+  loadGeminiConfig,
+  saveGeminiConfig,
+} from './engine/geminiDetect';
 import { SimulatorCanvas } from './components/SimulatorCanvas';
 
 const BOUNCE_OPTIONS = [2, 3, 4, 5, 6];
@@ -71,6 +84,12 @@ export const App: React.FC = () => {
   const [activeCandidateIdx, setActiveCandidateIdx] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [showHelp, setShowHelp] = useState<boolean>(false);
+  const [showAiSettings, setShowAiSettings] = useState<boolean>(false);
+  const [geminiConfig, setGeminiConfig] = useState<GeminiConfig>(() => loadGeminiConfig());
+  const [draftKey, setDraftKey] = useState<string>(() => loadGeminiConfig().apiKey);
+  const [showKeyText, setShowKeyText] = useState<boolean>(false);
+  const [isAiRunning, setIsAiRunning] = useState<boolean>(false);
+  const aiReqIdRef = useRef<number>(0);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -81,6 +100,54 @@ export const App: React.FC = () => {
     const t = window.setTimeout(() => setToast(null), 2600);
     return () => window.clearTimeout(t);
   }, [toast]);
+
+  const runGeminiAnalysis = useCallback(
+    async (targetImg: HTMLImageElement, targetBox: BounceBox, cfg: GeminiConfig) => {
+      if (!cfg.apiKey.trim()) {
+        setShowAiSettings(true);
+        return;
+      }
+      const reqId = ++aiReqIdRef.current;
+      setIsAiRunning(true);
+      try {
+        const res = await analyzeStageWithGemini(targetImg, targetBox, cfg);
+        // Ignore stale response if user uploaded another screenshot mid-flight
+        if (reqId !== aiReqIdRef.current) return;
+
+        if (res.activeSlot) {
+          setActiveSlot(res.activeSlot);
+        }
+        if (res.activeCharacter) {
+          setOrigin(res.activeCharacter);
+          if (res.activeSlot) {
+            setDetectedSlots((prev) => ({
+              ...prev,
+              [res.activeSlot!]: res.activeCharacter!,
+            }));
+          }
+        }
+        setMarkers(res.markers);
+        setSolverResults([]);
+        setActiveCandidateIdx(null);
+        setMode('aim');
+
+        const bCnt = res.markers.filter((m) => m.type === 'bomb').length;
+        const sCnt = res.markers.filter((m) => m.type === 'switch').length;
+        const tCnt = res.markers.filter((m) => m.type === 'target').length;
+        const slotTxt = res.activeSlot ? `${SLOT_LABELS[res.activeSlot]}・` : '';
+        showToast(`AI 辨識完成：${slotTxt}${bCnt} 炸彈・${sCnt} 開關・${tCnt} 目標`);
+      } catch (err) {
+        if (reqId !== aiReqIdRef.current) return;
+        const msg = err instanceof Error ? err.message : 'AI 分析失敗，請重試';
+        showToast(msg);
+      } finally {
+        if (reqId === aiReqIdRef.current) {
+          setIsAiRunning(false);
+        }
+      }
+    },
+    [showToast]
+  );
 
   // Load image from URL / object URL and initialize stage detection
   const loadImageUrl = useCallback(
@@ -129,7 +196,13 @@ export const App: React.FC = () => {
           setAngleDeg(Math.round(initDeg * 10) / 10);
           setMarkers([]);
           setMode('aim');
-          showToast(`已自動定位目前行動角色 ${slotLabel}（點「起點」可切換或微調）`);
+
+          if (geminiConfig.apiKey && geminiConfig.autoRunOnUpload) {
+            showToast('已載入截圖，正在用 Gemini 4 Hydrogen 分析全場...');
+            void runGeminiAnalysis(img, detectedBox, geminiConfig);
+          } else {
+            showToast(`已本機定位 ${slotLabel}（設定 Gemini AI 可自動辨識全場）`);
+          }
         }
 
         if (options?.revokeAfter) {
@@ -141,7 +214,7 @@ export const App: React.FC = () => {
       };
       img.src = url;
     },
-    [showToast]
+    [geminiConfig, runGeminiAnalysis, showToast]
   );
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -322,29 +395,41 @@ export const App: React.FC = () => {
             <button
               className={`icon-pill active-slot-pill ${mode === 'origin' ? 'slot-editing' : ''}`}
               onClick={() => setMode(mode === 'origin' ? 'aim' : 'origin')}
-              title="目前自動偵測的行動角色，點擊可切換或微調起點"
+              title="目前行動角色，點擊可切換或微調起點"
             >
               <span className="slot-dot" />
-              <span>行動 {SLOT_LABELS[activeSlot]}</span>
+              <span>{SLOT_LABELS[activeSlot]}</span>
             </button>
           )}
+
+          <button
+            className={`icon-pill ${geminiConfig.apiKey ? 'ai-ready-pill' : ''}`}
+            onClick={() => {
+              setDraftKey(geminiConfig.apiKey);
+              setShowAiSettings(true);
+            }}
+            title="Gemini 4 Hydrogen AI 辨識設定"
+          >
+            <Bot size={14} />
+            <span>{geminiConfig.apiKey ? 'AI' : 'AI設定'}</span>
+          </button>
 
           <button
             className="icon-pill primary-pill"
             onClick={() => fileInputRef.current?.click()}
           >
             <ImagePlus size={15} />
-            <span>{image ? '換圖' : '上傳截圖'}</span>
+            <span>{image ? '換圖' : '上傳'}</span>
           </button>
 
           {image && (
             <button
-              className={`icon-pill ${mode === 'calibrate' ? 'active-green' : ''}`}
+              className={`icon-btn ${mode === 'calibrate' ? 'active-green' : ''}`}
               onClick={() => setMode(mode === 'calibrate' ? 'aim' : 'calibrate')}
+              aria-label="校正牆壁邊界"
               title="校正牆壁邊界"
             >
-              <SlidersHorizontal size={15} />
-              <span>校正</span>
+              <SlidersHorizontal size={16} />
             </button>
           )}
 
@@ -353,7 +438,7 @@ export const App: React.FC = () => {
             onClick={() => setShowHelp(true)}
             aria-label="使用說明"
           >
-            <HelpCircle size={18} />
+            <HelpCircle size={17} />
           </button>
         </div>
       </header>
@@ -443,9 +528,21 @@ export const App: React.FC = () => {
                 <div className="context-btns">
                   {mode !== 'origin' && (
                     <>
+                      <button
+                        className="mini-btn accent-ai"
+                        disabled={isAiRunning}
+                        onClick={() => image && box && void runGeminiAnalysis(image, box, geminiConfig)}
+                      >
+                        {isAiRunning ? (
+                          <Loader2 size={13} className="spin" />
+                        ) : (
+                          <Bot size={13} />
+                        )}
+                        AI 辨識
+                      </button>
                       <button className="mini-btn accent-cyan" onClick={handleAutoDetect}>
                         <ScanSearch size={13} />
-                        自動辨識
+                        本機偵測
                       </button>
                       {markers.length > 0 && (
                         <button
@@ -470,24 +567,35 @@ export const App: React.FC = () => {
               </div>
             ) : (
               <div className={`route-banner status-${evaluation.status}`}>
-                <div className="route-summary">{evaluation.summary}</div>
-                {markers.length > 0 ? (
-                  <div className="route-chips">
-                    <span className="chip">回收 {evaluation.bombsCollected} 顆</span>
-                    <span className="chip">安裝 Lv.{evaluation.bestAttachLevel}</span>
-                    {evaluation.sensorCount > 0 && (
-                      <span className="chip chip-purple">
-                        感應器 ×{evaluation.sensorCount}（
-                        {evaluation.sensorCount % 2 === 1 ? '奇' : '偶'}）
-                      </span>
+                <div className="route-summary">
+                  {isAiRunning ? '✨ Gemini 4 Hydrogen 正在分析場上角色與物件...' : evaluation.summary}
+                </div>
+                <div className="route-chips">
+                  {markers.length > 0 && (
+                    <>
+                      <span className="chip">回收 {evaluation.bombsCollected} 顆</span>
+                      <span className="chip">安裝 Lv.{evaluation.bestAttachLevel}</span>
+                      {evaluation.sensorCount > 0 && (
+                        <span className="chip chip-purple">
+                          感應器 ×{evaluation.sensorCount}（
+                          {evaluation.sensorCount % 2 === 1 ? '奇' : '偶'}）
+                        </span>
+                      )}
+                    </>
+                  )}
+                  <button
+                    className="mini-btn accent-ai"
+                    disabled={isAiRunning}
+                    onClick={() => image && box && void runGeminiAnalysis(image, box, geminiConfig)}
+                  >
+                    {isAiRunning ? (
+                      <Loader2 size={13} className="spin" />
+                    ) : (
+                      <Bot size={13} />
                     )}
-                  </div>
-                ) : (
-                  <button className="mini-btn accent-cyan" onClick={handleAutoDetect}>
-                    <ScanSearch size={13} />
-                    自動辨識炸彈/開關
+                    {isAiRunning ? '分析中' : 'AI 辨識全場'}
                   </button>
-                )}
+                </div>
               </div>
             )}
           </div>
@@ -695,6 +803,148 @@ export const App: React.FC = () => {
             </nav>
           </footer>
         </>
+      )}
+
+      {/* Gemini 4 Hydrogen AI Settings Modal */}
+      {showAiSettings && (
+        <div className="modal-backdrop" onClick={() => setShowAiSettings(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>Gemini AI 全場辨識設定</h2>
+              <button className="icon-btn" onClick={() => setShowAiSettings(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <p className="ai-note">
+                使用免費的 <strong>Gemini 4 Hydrogen</strong> 視覺模型，可在雜亂的戰鬥截圖中一次精準定位：
+                <strong>目前行動角色（1st～4th）</strong>、<strong>藍色炸彈</strong>、
+                <strong>紅色開關</strong>、<strong>敵人／BOSS 弱點</strong>與<strong>感應器</strong>。
+              </p>
+
+              <a
+                className="ai-studio-link"
+                href="https://aistudio.google.com/api-keys"
+                target="_blank"
+                rel="noreferrer"
+              >
+                <ExternalLink size={15} />
+                <span>前往 Google AI Studio 免費取得 API Key</span>
+              </a>
+
+              <div className="form-field">
+                <label htmlFor="gemini-key-input">Gemini API Key（僅儲存於本機瀏覽器）</label>
+                <div className="key-input-wrap">
+                  <input
+                    id="gemini-key-input"
+                    type={showKeyText ? 'text' : 'password'}
+                    value={draftKey}
+                    onChange={(e) => setDraftKey(e.target.value)}
+                    placeholder="貼上 AIza... 開頭的 API Key"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <button
+                    type="button"
+                    className="key-eye-btn"
+                    onClick={() => setShowKeyText((v) => !v)}
+                    aria-label="顯示或隱藏金鑰"
+                  >
+                    {showKeyText ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="form-row-2">
+                <div className="form-field">
+                  <label htmlFor="gemini-model-select">模型</label>
+                  <select
+                    id="gemini-model-select"
+                    value={geminiConfig.model}
+                    onChange={(e) =>
+                      setGeminiConfig((prev) => ({
+                        ...prev,
+                        model: e.target.value as GeminiModelId,
+                      }))
+                    }
+                  >
+                    <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（免費推薦）</option>
+                    <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+                    <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite</option>
+                  </select>
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="gemini-think-select">思考深度</label>
+                  <select
+                    id="gemini-think-select"
+                    value={geminiConfig.thinkingLevel}
+                    onChange={(e) =>
+                      setGeminiConfig((prev) => ({
+                        ...prev,
+                        thinkingLevel: e.target.value as GeminiThinkingLevel,
+                      }))
+                    }
+                  >
+                    <option value="low">快速（Low・推薦）</option>
+                    <option value="medium">更精準（Medium）</option>
+                  </select>
+                </div>
+              </div>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={geminiConfig.autoRunOnUpload}
+                  onChange={(e) =>
+                    setGeminiConfig((prev) => ({
+                      ...prev,
+                      autoRunOnUpload: e.target.checked,
+                    }))
+                  }
+                />
+                <span>上傳新截圖時自動執行 AI 全場辨識</span>
+              </label>
+
+              <div className="modal-footer-btns">
+                {geminiConfig.apiKey && (
+                  <button
+                    className="mini-btn danger-btn modal-action-btn"
+                    onClick={() => {
+                      const cleared: GeminiConfig = { ...geminiConfig, apiKey: '' };
+                      setGeminiConfig(cleared);
+                      setDraftKey('');
+                      saveGeminiConfig(cleared);
+                      showToast('已清除本機儲存的 API Key');
+                    }}
+                  >
+                    清除金鑰
+                  </button>
+                )}
+
+                <button
+                  className="cta-save-ai"
+                  onClick={() => {
+                    const updated: GeminiConfig = {
+                      ...geminiConfig,
+                      apiKey: draftKey.trim(),
+                    };
+                    setGeminiConfig(updated);
+                    saveGeminiConfig(updated);
+                    setShowAiSettings(false);
+                    if (updated.apiKey && image && box) {
+                      void runGeminiAnalysis(image, box, updated);
+                    } else if (updated.apiKey) {
+                      showToast('已儲存 Gemini 4 Hydrogen 設定！');
+                    }
+                  }}
+                >
+                  {image && draftKey.trim() ? '儲存並立即 AI 辨識' : '儲存設定'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Help Modal in Traditional Chinese */}
