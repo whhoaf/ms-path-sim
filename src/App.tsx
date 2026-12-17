@@ -830,7 +830,7 @@ export const App: React.FC = () => {
         <div className="modal-backdrop" onClick={() => setShowAiSettings(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2>Gemini AI 全場辨識設定</h2>
+              <h2>Gemini AI 全場辨識設定（v1.4）</h2>
               <button className="icon-btn" onClick={() => setShowAiSettings(false)}>
                 <X size={18} />
               </button>
@@ -863,7 +863,7 @@ export const App: React.FC = () => {
                       setDraftKey(e.target.value);
                       setKeyTestMsg(null);
                     }}
-                    placeholder="貼上 AIza... 開頭的 API Key"
+                    placeholder="貼上 Gemini API Key（AIza... 或 AQ...）"
                     autoComplete="off"
                     spellCheck={false}
                   />

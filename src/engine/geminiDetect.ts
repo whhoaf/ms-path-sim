@@ -12,10 +12,10 @@ export interface GeminiConfig {
 }
 
 export const PRESET_GEMINI_MODELS: Array<{ id: string; label: string }> = [
-  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen（最新免費推薦）' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen（最準確・免費推薦）' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite（極速備援）' },
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
-  { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash Preview' },
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+  { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite' },
 ];
 
 export interface GeminiAnalysisResult {
@@ -236,14 +236,18 @@ export async function analyzeStageWithGemini(
     },
   };
 
-  // Gemini 3 & 4 REST API expects nested thinkingConfig.thinkingLevel
-  if (config.model.startsWith('gemini-4') || config.model.startsWith('gemini-3')) {
+  // Gemini 3.7+ & 4 REST API expects nested thinkingConfig.thinkingLevel
+  if (
+    config.model.startsWith('gemini-4') ||
+    config.model.startsWith('gemini-3.8') ||
+    config.model.startsWith('gemini-3.7')
+  ) {
     generationConfig.thinkingConfig = {
       thinkingLevel: config.thinkingLevel,
     };
   }
 
-  const body = {
+  const bodyStr = JSON.stringify({
     contents: [
       {
         parts: [
@@ -258,16 +262,28 @@ export async function analyzeStageWithGemini(
       },
     ],
     generationConfig,
-  };
-
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': apiKey,
-    },
-    body: JSON.stringify(body),
   });
+
+  // Automatic retry on temporary HTTP 503 high-demand spikes
+  let res: Response | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: bodyStr,
+    });
+    if (res.status !== 503 || attempt === 2) {
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+  }
+
+  if (!res) {
+    throw new Error('網路連線失敗，請檢查網路後重試');
+  }
 
   if (!res.ok) {
     let detail = '';
@@ -296,6 +312,11 @@ export async function analyzeStageWithGemini(
     if (res.status === 404) {
       throw new Error(
         `找不到模型 ${config.model}（HTTP 404），請在 AI 設定按「測試並載入可用模型」切換`
+      );
+    }
+    if (res.status === 503) {
+      throw new Error(
+        'Gemini 4 Hydrogen 暫時尖峰忙碌（HTTP 503），請再點一次「AI 辨識全場」或暫時切換至 Gemini 3.5 Flash Lite'
       );
     }
     throw new Error(`Gemini API 錯誤（HTTP ${res.status}）${detail ? `：${detail}` : ''}`);
