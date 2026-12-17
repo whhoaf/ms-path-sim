@@ -36,9 +36,19 @@ import {
   detectStageBounceBox,
   saveCalibration,
 } from './engine/stageDetect';
+import {
+  CharacterSlot,
+  detectActiveCharacter,
+} from './engine/activeDetect';
 import { SimulatorCanvas } from './components/SimulatorCanvas';
 
 const BOUNCE_OPTIONS = [2, 3, 4, 5, 6];
+const SLOT_LABELS: Record<CharacterSlot, string> = {
+  1: '1st',
+  2: '2nd',
+  3: '3rd',
+  4: '4th',
+};
 
 export const App: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -54,6 +64,8 @@ export const App: React.FC = () => {
   const [showAimArrow, setShowAimArrow] = useState<boolean>(true);
 
   const [markers, setMarkers] = useState<StageMarker[]>([]);
+  const [activeSlot, setActiveSlot] = useState<CharacterSlot | null>(null);
+  const [detectedSlots, setDetectedSlots] = useState<Partial<Record<CharacterSlot, Point>>>({});
   const [sensorPref, setSensorPref] = useState<SensorPreference>('any');
   const [solverResults, setSolverResults] = useState<SolverCandidate[]>([]);
   const [activeCandidateIdx, setActiveCandidateIdx] = useState<number | null>(null);
@@ -76,18 +88,19 @@ export const App: React.FC = () => {
       const img = new Image();
       img.onload = () => {
         const detectedBox = detectStageBounceBox(img);
+        const activeInfo = detectActiveCharacter(img, detectedBox);
         setImage(img);
         setBox(detectedBox);
+        setOrigin(activeInfo.position);
+        setActiveSlot(activeInfo.activeSlot);
+        setDetectedSlots(activeInfo.allSlots);
         setSolverResults([]);
         setActiveCandidateIdx(null);
 
+        const slotLabel = SLOT_LABELS[activeInfo.activeSlot];
+
         if (options?.isDemo) {
-          // Demo Battle 3 screenshot: 1st sits near top-left ~(412, 610), boss at bottom-left
           const s = img.naturalWidth / 640;
-          setOrigin({
-            x: Math.round(200 * s),
-            y: Math.round(detectedBox.top + 18 * s),
-          });
           setAngleDeg(122.0);
           const autoMarkers = autoDetectCerebolaMarkers(img, detectedBox);
           const bossTarget: StageMarker = {
@@ -101,17 +114,22 @@ export const App: React.FC = () => {
           setMode('aim');
           const bCnt = autoMarkers.filter((m) => m.type === 'bomb').length;
           const sCnt = autoMarkers.filter((m) => m.type === 'switch').length;
-          showToast(`已載入瑟雷波拉範例，自動偵測 ${bCnt} 顆炸彈、${sCnt} 個開關`);
+          showToast(
+            `自動鎖定行動角色 ${slotLabel}，並偵測 ${bCnt} 顆炸彈、${sCnt} 個開關`
+          );
         } else {
-          // Place default origin near lower-center so user can drag it to active character
-          setOrigin({
-            x: (detectedBox.left + detectedBox.right) / 2,
-            y: detectedBox.bottom - (detectedBox.bottom - detectedBox.top) * 0.16,
-          });
-          setAngleDeg(315);
+          // Point initial ray cleanly toward stage center so it's immediately visible
+          const centerX = (detectedBox.left + detectedBox.right) / 2;
+          const centerY = (detectedBox.top + detectedBox.bottom) / 2;
+          const initDeg = normalizeAngleDeg(
+            (Math.atan2(centerY - activeInfo.position.y, centerX - activeInfo.position.x) *
+              180) /
+              Math.PI
+          );
+          setAngleDeg(Math.round(initDeg * 10) / 10);
           setMarkers([]);
-          setMode('origin');
-          showToast('已自動定位牆壁邊界，請先拖曳設定「起點」角色位置');
+          setMode('aim');
+          showToast(`已自動定位目前行動角色 ${slotLabel}（點「起點」可切換或微調）`);
         }
 
         if (options?.revokeAfter) {
@@ -300,12 +318,23 @@ export const App: React.FC = () => {
         </div>
 
         <div className="top-actions">
+          {image && activeSlot && (
+            <button
+              className={`icon-pill active-slot-pill ${mode === 'origin' ? 'slot-editing' : ''}`}
+              onClick={() => setMode(mode === 'origin' ? 'aim' : 'origin')}
+              title="目前自動偵測的行動角色，點擊可切換或微調起點"
+            >
+              <span className="slot-dot" />
+              <span>行動 {SLOT_LABELS[activeSlot]}</span>
+            </button>
+          )}
+
           <button
             className="icon-pill primary-pill"
             onClick={() => fileInputRef.current?.click()}
           >
             <ImagePlus size={15} />
-            <span>{image ? '換截圖' : '上傳截圖'}</span>
+            <span>{image ? '換圖' : '上傳截圖'}</span>
           </button>
 
           {image && (
@@ -358,8 +387,8 @@ export const App: React.FC = () => {
             </button>
 
             <div className="hero-tips">
+              <div>• 上傳截圖自動辨識「目前行動角色（1st～4th）」並鎖定起點</div>
               <div>• 支援 iPhone Safari「加入主畫面」全螢幕使用</div>
-              <div>• 電腦端可直接按 Cmd+V / Ctrl+V 貼上截圖</div>
               <div>• 已依 60fps 實戰影片校正內部牆壁反彈比例</div>
             </div>
           </div>
@@ -383,7 +412,34 @@ export const App: React.FC = () => {
               </div>
             ) : mode !== 'aim' ? (
               <div className="context-row">
-                <span className="hint-text">{modeHint}</span>
+                {mode === 'origin' ? (
+                  <div className="slot-jump-bar">
+                    <span className="slot-jump-label">快速鎖定：</span>
+                    {([1, 2, 3, 4] as CharacterSlot[]).map((sl) => {
+                      const pos = detectedSlots[sl];
+                      const isCur = activeSlot === sl;
+                      return (
+                        <button
+                          key={sl}
+                          className={`slot-chip ${isCur ? 'is-active' : ''} ${!pos ? 'is-dim' : ''}`}
+                          disabled={!pos}
+                          onClick={() => {
+                            if (!pos) return;
+                            setOrigin(pos);
+                            setActiveSlot(sl);
+                            setSolverResults([]);
+                            setActiveCandidateIdx(null);
+                            showToast(`已切換起點至 ${SLOT_LABELS[sl]}`);
+                          }}
+                        >
+                          {SLOT_LABELS[sl]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <span className="hint-text">{modeHint}</span>
+                )}
                 <div className="context-btns">
                   {mode !== 'origin' && (
                     <>
