@@ -2,7 +2,7 @@ import { BounceBox, Point, StageMarker } from '../types';
 import { CharacterSlot } from './activeDetect';
 
 export type GeminiThinkingLevel = 'low' | 'medium';
-export type GeminiModelId = 'gemini-4-hydrogen' | 'gemini-3.8-flash' | 'gemini-3.5-flash-lite';
+export type GeminiModelId = string;
 
 export interface GeminiConfig {
   apiKey: string;
@@ -10,6 +10,13 @@ export interface GeminiConfig {
   thinkingLevel: GeminiThinkingLevel;
   autoRunOnUpload: boolean;
 }
+
+export const PRESET_GEMINI_MODELS: Array<{ id: string; label: string }> = [
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen（最新免費推薦）' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
+  { id: 'gemini-3-flash-preview', label: 'Gemini 3 Flash Preview' },
+  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+];
 
 export interface GeminiAnalysisResult {
   activeSlot: CharacterSlot | null;
@@ -35,10 +42,8 @@ export function loadGeminiConfig(): GeminiConfig {
     return {
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '',
       model:
-        parsed.model === 'gemini-4-hydrogen' ||
-        parsed.model === 'gemini-3.8-flash' ||
-        parsed.model === 'gemini-3.5-flash-lite'
-          ? parsed.model
+        typeof parsed.model === 'string' && parsed.model.trim().length > 0
+          ? parsed.model.trim()
           : 'gemini-4-hydrogen',
       thinkingLevel: parsed.thinkingLevel === 'medium' ? 'medium' : 'low',
       autoRunOnUpload:
@@ -47,6 +52,49 @@ export function loadGeminiConfig(): GeminiConfig {
   } catch {
     return { ...DEFAULT_GEMINI_CONFIG };
   }
+}
+
+/**
+ * Calls Google's ListModels endpoint to verify the API key and discover exact
+ * generateContent-capable Gemini models available to this key.
+ */
+export async function listAvailableGeminiModels(apiKeyRaw: string): Promise<string[]> {
+  const apiKey = apiKeyRaw.trim();
+  if (!apiKey) {
+    throw new Error('請先輸入 API Key');
+  }
+  const res = await fetch(
+    'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100',
+    {
+      method: 'GET',
+      headers: {
+        'x-goog-api-key': apiKey,
+      },
+    }
+  );
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const errJson = await res.json();
+      detail = errJson?.error?.message ?? '';
+    } catch {
+      // ignore
+    }
+    throw new Error(`金鑰檢查失敗（HTTP ${res.status}）${detail ? `：${detail}` : ''}`);
+  }
+  const json = (await res.json()) as {
+    models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+  };
+  const names = (json.models ?? [])
+    .filter(
+      (m) =>
+        typeof m.name === 'string' &&
+        m.name.includes('gemini') &&
+        Array.isArray(m.supportedGenerationMethods) &&
+        m.supportedGenerationMethods.includes('generateContent')
+    )
+    .map((m) => m.name!.replace(/^models\//, ''));
+  return names;
 }
 
 export function saveGeminiConfig(cfg: GeminiConfig): void {
@@ -188,9 +236,11 @@ export async function analyzeStageWithGemini(
     },
   };
 
-  // Gemini 4 models use thinking_level instead of deprecated sampling controls
-  if (config.model.startsWith('gemini-4')) {
-    generationConfig.thinking_level = config.thinkingLevel;
+  // Gemini 3 & 4 REST API expects nested thinkingConfig.thinkingLevel
+  if (config.model.startsWith('gemini-4') || config.model.startsWith('gemini-3')) {
+    generationConfig.thinkingConfig = {
+      thinkingLevel: config.thinkingLevel,
+    };
   }
 
   const body = {
@@ -227,16 +277,28 @@ export async function analyzeStageWithGemini(
     } catch {
       // ignore
     }
-    if (res.status === 400 || res.status === 401 || res.status === 403) {
-      throw new Error(`API Key 無效或無權限（${res.status}）${detail ? `：${detail}` : ''}`);
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(
+        `API Key 無效或權限不足（HTTP ${res.status}）${detail ? `：${detail}` : ''}`
+      );
+    }
+    if (res.status === 400) {
+      if (detail.toLowerCase().includes('location is not supported')) {
+        throw new Error(
+          '目前所在地區（如香港）受 Google AI Studio 地區限制，請切換 VPN（例如台灣／日本／美國）後重試'
+        );
+      }
+      throw new Error(`請求格式錯誤（HTTP 400）${detail ? `：${detail}` : ''}`);
     }
     if (res.status === 429) {
       throw new Error('免費 API 請求頻率已達上限，請稍候幾秒再試');
     }
     if (res.status === 404) {
-      throw new Error(`找不到模型 ${config.model}，請於 AI 設定切換其他模型`);
+      throw new Error(
+        `找不到模型 ${config.model}（HTTP 404），請在 AI 設定按「測試並載入可用模型」切換`
+      );
     }
-    throw new Error(`Gemini API 錯誤（${res.status}）${detail ? `：${detail}` : ''}`);
+    throw new Error(`Gemini API 錯誤（HTTP ${res.status}）${detail ? `：${detail}` : ''}`);
   }
 
   const json = await res.json();

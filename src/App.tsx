@@ -50,7 +50,9 @@ import {
   GeminiConfig,
   GeminiModelId,
   GeminiThinkingLevel,
+  listAvailableGeminiModels,
   loadGeminiConfig,
+  PRESET_GEMINI_MODELS,
   saveGeminiConfig,
 } from './engine/geminiDetect';
 import { SimulatorCanvas } from './components/SimulatorCanvas';
@@ -89,6 +91,10 @@ export const App: React.FC = () => {
   const [draftKey, setDraftKey] = useState<string>(() => loadGeminiConfig().apiKey);
   const [showKeyText, setShowKeyText] = useState<boolean>(false);
   const [isAiRunning, setIsAiRunning] = useState<boolean>(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [isTestingKey, setIsTestingKey] = useState<boolean>(false);
+  const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
+  const [keyTestMsg, setKeyTestMsg] = useState<string | null>(null);
   const aiReqIdRef = useRef<number>(0);
 
   const showToast = useCallback((msg: string) => {
@@ -109,6 +115,7 @@ export const App: React.FC = () => {
       }
       const reqId = ++aiReqIdRef.current;
       setIsAiRunning(true);
+      setAiError(null);
       try {
         const res = await analyzeStageWithGemini(targetImg, targetBox, cfg);
         // Ignore stale response if user uploaded another screenshot mid-flight
@@ -139,7 +146,7 @@ export const App: React.FC = () => {
       } catch (err) {
         if (reqId !== aiReqIdRef.current) return;
         const msg = err instanceof Error ? err.message : 'AI 分析失敗，請重試';
-        showToast(msg);
+        setAiError(msg);
       } finally {
         if (reqId === aiReqIdRef.current) {
           setIsAiRunning(false);
@@ -630,6 +637,19 @@ export const App: React.FC = () => {
               onChangeBox={setBox}
             />
 
+            {aiError && (
+              <div className="ai-error-banner">
+                <span>{aiError}</span>
+                <button
+                  className="ai-error-close"
+                  onClick={() => setAiError(null)}
+                  aria-label="關閉錯誤訊息"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
+
             {toast && <div className="toast-pill">{toast}</div>}
           </main>
 
@@ -839,7 +859,10 @@ export const App: React.FC = () => {
                     id="gemini-key-input"
                     type={showKeyText ? 'text' : 'password'}
                     value={draftKey}
-                    onChange={(e) => setDraftKey(e.target.value)}
+                    onChange={(e) => {
+                      setDraftKey(e.target.value);
+                      setKeyTestMsg(null);
+                    }}
                     placeholder="貼上 AIza... 開頭的 API Key"
                     autoComplete="off"
                     spellCheck={false}
@@ -853,6 +876,40 @@ export const App: React.FC = () => {
                     {showKeyText ? <EyeOff size={16} /> : <Eye size={16} />}
                   </button>
                 </div>
+                <button
+                  type="button"
+                  className="mini-btn accent-cyan test-key-btn"
+                  disabled={isTestingKey || !draftKey.trim()}
+                  onClick={async () => {
+                    setIsTestingKey(true);
+                    setKeyTestMsg(null);
+                    setAiError(null);
+                    try {
+                      const models = await listAvailableGeminiModels(draftKey);
+                      setDiscoveredModels(models);
+                      if (models.length === 0) {
+                        setKeyTestMsg('連線成功，但未找到可用的 Gemini 模型');
+                      } else {
+                        // Prefer gemini-4-hydrogen, else first flash model
+                        const preferred =
+                          models.find((m) => m === 'gemini-4-hydrogen') ??
+                          models.find((m) => m.includes('hydrogen')) ??
+                          models.find((m) => m.includes('flash') && !m.includes('image') && !m.includes('tts') && !m.includes('live')) ??
+                          models[0];
+                        setGeminiConfig((prev) => ({ ...prev, model: preferred }));
+                        setKeyTestMsg(`連線成功！已偵測 ${models.length} 個可用模型，自動選用 ${preferred}`);
+                      }
+                    } catch (err) {
+                      setKeyTestMsg(err instanceof Error ? err.message : '金鑰測試失敗');
+                    } finally {
+                      setIsTestingKey(false);
+                    }
+                  }}
+                >
+                  {isTestingKey ? <Loader2 size={13} className="spin" /> : <ScanSearch size={13} />}
+                  <span>{isTestingKey ? '測試連線中...' : '測試金鑰並載入可用模型'}</span>
+                </button>
+                {keyTestMsg && <div className="key-test-msg">{keyTestMsg}</div>}
               </div>
 
               <div className="form-row-2">
@@ -868,9 +925,17 @@ export const App: React.FC = () => {
                       }))
                     }
                   >
-                    <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（免費推薦）</option>
-                    <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
-                    <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite</option>
+                    {discoveredModels.length > 0
+                      ? discoveredModels.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))
+                      : PRESET_GEMINI_MODELS.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}
+                          </option>
+                        ))}
                   </select>
                 </div>
 
